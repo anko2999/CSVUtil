@@ -25,12 +25,21 @@ namespace CsvDiffMerge
         private TextBox _txtLeft, _txtRight, _txtNullLeft, _txtNullRight;
         private DataGridView _gridL, _gridR, _active;
         private SplitContainer _split;
-        private ToolStripStatusLabel _lblDiff, _lblInfo;
+        private ToolStripStatusLabel _lblDiff, _lblInfo, _lblSort;
         private ToolStripMenuItem _miEmptyNull, _miIgnoreQuotes, _miTextMode, _miModeAuto, _miModeStrict;
         private bool _textMode;
         private string _rowClipText;   // 行コピーしたときのクリップボード内容（挿入貼り付けの判定用）
         private ContextMenuStrip _headerMenu;
         private ToolStripMenuItem _miHeadExclude, _miHeadExcludeAll;
+        private ToolStripMenuItem _miSortOnly, _miSortAdd, _miSortToggle, _miSortRemove, _miSortClear;
+
+        private enum SortAction
+        {
+            Only,
+            Add,
+            Toggle,
+            Remove
+        }
         private int _headerMenuCol = -1;
         private bool _syncing;
         private readonly string _startLeft, _startRight;
@@ -115,7 +124,12 @@ namespace CsvDiffMerge
             _lblDiff.Spring = true;
             _lblDiff.TextAlign = ContentAlignment.MiddleLeft;
             _lblInfo = new ToolStripStatusLabel("");
+            _lblSort = new ToolStripStatusLabel("");
+            _lblSort.BorderSides = ToolStripStatusLabelBorderSides.Left | ToolStripStatusLabelBorderSides.Right;
+            _lblSort.ToolTipText = "ヘッダクリック：この列で並べ替え（もう一度で降順）\r\nShift+クリック：ORDER BY に列を追加\r\nヘッダ右クリック：ORDER BY の追加・解除・昇順/降順";
+            status.ShowItemToolTips = true;
             status.Items.Add(_lblDiff);
+            status.Items.Add(_lblSort);
             status.Items.Add(_lblInfo);
 
             Controls.Add(_split);
@@ -129,6 +143,22 @@ namespace CsvDiffMerge
             _miHeadExclude.Click += delegate { ToggleExcludeFromHeader(false); };
             _miHeadExcludeAll = new ToolStripMenuItem("この列を比較しない（全テーブル共通）");
             _miHeadExcludeAll.Click += delegate { ToggleExcludeFromHeader(true); };
+            _miSortOnly = new ToolStripMenuItem("この列だけで ORDER BY（他は解除）");
+            _miSortOnly.Click += delegate { SortFromHeader(SortAction.Only); };
+            _miSortAdd = new ToolStripMenuItem("ORDER BY に追加（昇順）");
+            _miSortAdd.Click += delegate { SortFromHeader(SortAction.Add); };
+            _miSortToggle = new ToolStripMenuItem("昇順 ⇔ 降順 を切り替え");
+            _miSortToggle.Click += delegate { SortFromHeader(SortAction.Toggle); };
+            _miSortRemove = new ToolStripMenuItem("ORDER BY から外す");
+            _miSortRemove.Click += delegate { SortFromHeader(SortAction.Remove); };
+            _miSortClear = new ToolStripMenuItem("ORDER BY をすべて解除");
+            _miSortClear.Click += delegate { ClearSort(); };
+            _headerMenu.Items.Add(_miSortOnly);
+            _headerMenu.Items.Add(_miSortAdd);
+            _headerMenu.Items.Add(_miSortToggle);
+            _headerMenu.Items.Add(_miSortRemove);
+            _headerMenu.Items.Add(_miSortClear);
+            _headerMenu.Items.Add(new ToolStripSeparator());
             _headerMenu.Items.Add(_miHeadExclude);
             _headerMenu.Items.Add(_miHeadExcludeAll);
             _headerMenu.Items.Add(new ToolStripSeparator());
@@ -570,9 +600,23 @@ namespace CsvDiffMerge
             if (_textMode) _lblDiff.Text = "[テキスト比較] " + _lblDiff.Text;
             else if (_session.StrictMatch) _lblDiff.Text = "[完全一致のみ] " + _lblDiff.Text;
 
+            _lblSort.Text = SortDescription();
+
             _lblInfo.Text = string.Format("左: {0}{1} {2}   右: {3}{4} {5}",
                 _session.Left.Dirty ? "*" : "", _session.Left.EncodingName, _session.Left.NewLineName,
                 _session.Right.Dirty ? "*" : "", _session.Right.EncodingName, _session.Right.NewLineName);
+        }
+
+        /// <summary>ステータスバーに出す現在の ORDER BY。</summary>
+        private string SortDescription()
+        {
+            if (_textMode) return "";
+            if (_session.SortKeys.Count == 0)
+                return "ORDER BY なし（ヘッダクリックで並べ替え・Shift+クリックで列を追加）";
+            List<string> parts = new List<string>();
+            foreach (SortKey k in _session.SortKeys)
+                parts.Add(_session.Columns[k.Column].DisplayName + (k.Descending ? " 降順" : " 昇順"));
+            return "ORDER BY " + string.Join(", ", parts) + "（Shift+クリックで列を追加）";
         }
 
         private void OnCellValueNeeded(bool left, DataGridViewCellValueEventArgs e)
@@ -1140,7 +1184,46 @@ namespace CsvDiffMerge
             bool inCommon = _settings.GetExcludeList(AppSettings.CommonKey).Contains(name);
             _miHeadExclude.Text = inTable ? "この列を比較する（このテーブルの除外を解除）" : "この列を比較しない（このテーブル）";
             _miHeadExcludeAll.Text = inCommon ? "この列を比較する（全テーブル共通の除外を解除）" : "この列を比較しない（全テーブル共通）";
+
+            int pos = _session.SortKeys.FindIndex(x => x.Column == k);
+            bool inSort = pos >= 0;
+            _miSortAdd.Visible = !inSort;
+            _miSortToggle.Visible = inSort;
+            _miSortRemove.Visible = inSort;
+            if (inSort)
+            {
+                bool desc = _session.SortKeys[pos].Descending;
+                _miSortToggle.Text = "並び順を切り替え（今: " + (desc ? "降順" : "昇順") + " → " + (desc ? "昇順" : "降順") + "）";
+                _miSortRemove.Text = "ORDER BY から外す（" + (pos + 1) + "番目）";
+            }
+            _miSortAdd.Text = "ORDER BY に追加（" + (_session.SortKeys.Count + 1) + "番目・昇順）";
+            _miSortClear.Enabled = _session.SortKeys.Count > 0;
             _headerMenu.Show(Cursor.Position);
+        }
+
+        private void SortFromHeader(SortAction action)
+        {
+            if (_session == null || _headerMenuCol < 0 || _headerMenuCol >= _session.Columns.Count) return;
+            EndEditAll();
+            int k = _headerMenuCol;
+            int pos = _session.SortKeys.FindIndex(x => x.Column == k);
+            switch (action)
+            {
+                case SortAction.Only:
+                    _session.SetSortKeys(new[] { new SortKey(k, false) });
+                    break;
+                case SortAction.Add:
+                    if (pos < 0) _session.SortKeys.Add(new SortKey(k, false));
+                    break;
+                case SortAction.Toggle:
+                    if (pos >= 0) _session.SortKeys[pos].Descending = !_session.SortKeys[pos].Descending;
+                    break;
+                case SortAction.Remove:
+                    if (pos >= 0) _session.SortKeys.RemoveAt(pos);
+                    break;
+            }
+            SaveSortSettings();
+            Recompare();
         }
 
         private void ToggleExcludeFromHeader(bool common)
@@ -1359,6 +1442,7 @@ namespace CsvDiffMerge
                 "  Ctrl+Z  元に戻す　Ctrl+S  保存（初回は .bak を作成）　F5  比較し直す　Esc  閉じる\r\n" +
                 "\r\n" +
                 "【ソート＝ORDER BY】ヘッダをクリック（もう一度で降順）。Shift+クリックで複数列。\r\n" +
+                "　　ヘッダ右クリックでも ORDER BY の追加・解除・昇順/降順を切り替えられます。今の ORDER BY はステータスバーに表示。\r\n" +
                 "　　ソートした列の値が同じ行を「同じ行」として横に並べます（工場依存IDは外して指定）。\r\n" +
                 "　　ソート未指定なら行差分＋一致割合（［比較］メニューで変更）で対応付けます。\r\n" +
                 "【除外列】ヘッダを右クリック、または［比較］→［比較しない列の設定］。\r\n" +
